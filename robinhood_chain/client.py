@@ -1450,17 +1450,17 @@ class RobinhoodClient:
     def token_top_traders(
         self, address: str, *, limit: int | None = None, offset: int | None = None
     ) -> dict:
-        """Top traders of a Robinhood Chain token, ranked by realized ETH (PRO+).
+        """Wallets ranked by observed ETH flow on a Robinhood Chain token (PRO+).
 
-        Lifetime per-trader performance on one token, enriched with wallet
+        Lifetime observed cashflow on one token, enriched with wallet
         reputation (win-rate, bot heuristic, KOL identity), dump-cluster
         membership and early-buyer rank.
 
-        ``net_eth`` is REALIZED flow (``sell − buy``) and is **not PnL**: it does
+        ``net_eth`` is observed flow (``sell − buy``) and is **not PnL**: it does
         not value a trader's remaining bag, so a wallet that bought and still
-        holds ranks last. Each trader also carries ``fifo``: FIFO realized PnL
-        on this token, the :meth:`wallet_pnl` method (null unless
-        ``fifo_status`` is ``"ok"``; open lots are not valued).
+        holds ranks last. Each trader also carries ``fifo.realized_pnl_eth``:
+        profit on sales with an observed earlier purchase. ``pnl_coverage``
+        applies to that profit field, not to the flow ranking.
 
         Args:
             address: Token address (``0x`` + 40 hex).
@@ -2093,9 +2093,9 @@ class RobinhoodClient:
     ) -> t.AlphaWalletsResponse:
         """Smart-money wallet ranking on Robinhood Chain (PRO+).
 
-        The reverse of KOL discovery: rank the trader wallets we already watch by
-        realized on-chain performance. ``net_eth`` is realized net flow
-        (sell − buy); ``win_rate`` is share of tokens taken out profitably;
+        Rank observed trader wallets by ETH flow and win-rate heuristics.
+        ``net_eth`` is sell-minus-buy flow, not cost-basis trading profit;
+        ``win_rate`` is a token rollup heuristic;
         ``likely_bot`` (via ``classification``) flags atomic-arb/MM fleets.
         ``memecoin_share`` = launchpad-token trade share — filter with
         ``min_memecoin_share`` to isolate memecoin traders.
@@ -2106,7 +2106,7 @@ class RobinhoodClient:
             identity: ``'all'`` (default) | ``'known_kol'`` | ``'unknown'``.
             min_memecoin_share: Minimum launchpad-memecoin trade share (0–1).
             max_avg_mc_usd: Maximum average market cap traded (low-cap filter).
-            min_net_eth: Minimum realized net ETH.
+            min_net_eth: Minimum observed net ETH flow, not profit.
             min_win_rate: Minimum win rate (0–1).
             max_win_rate: Maximum win rate (0–1).
             min_trades: Minimum trade count.
@@ -2181,12 +2181,18 @@ class RobinhoodClient:
         return self._get(f"/rhc/wallet/{address}")
 
     def wallet_pnl(self, address: str) -> t.WalletPnlResponse:
-        """Full FIFO cost-basis PnL for one RHC wallet over 90 days (PRO+).
+        """Trading profit from observed RHC wallet trades over 90 days (PRO+).
 
         Realized/unrealized split, a daily realized curve, every closed
         position with ROI and hold time, and every open position marked to the
-        current price. This is the *same* FIFO implementation as the Solana
-        ``/wallet/{address}/pnl``, so the two chains are directly comparable.
+        current price. This uses the same FIFO matching implementation as the
+        Solana ``/wallet/{address}/pnl``; the observed windows and holdings
+        checks still matter when comparing results.
+
+        The unrealized figure values recorded DEX buys not matched by recorded
+        DEX sales; it does not verify current balances. Use
+        :meth:`wallet_positions` for on-chain holdings and known-cost value
+        still held.
 
         ``notes.cost_basis_observable_from`` is the date the window opens: buys
         before it are invisible, which is why a long-held position can show as
@@ -2200,10 +2206,11 @@ class RobinhoodClient:
         return self._get(f"/rhc/wallet/{address}/pnl")
 
     def wallet_positions(self, address: str) -> t.WalletPositionsResponse:
-        """Only what the wallet still holds, marked to market (PRO+).
+        """Open trade positions with current on-chain balance checks (PRO+).
 
-        The same FIFO pass as :meth:`wallet_pnl` without the curve and closed
-        positions — for clients polling "what is this wallet in right now".
+        The same trade-position calculation as :meth:`wallet_pnl` without the
+        curve and closed positions. Read ``holding_status`` and
+        ``current_onchain_balance`` for what remains in the wallet now.
 
         Check ``positions[].liquidity_basis``: ``'v4_virtual_ceiling'`` means
         ``liquidity_usd`` is a bonding-curve ceiling, NOT withdrawable TVL, so

@@ -296,6 +296,7 @@ class LpEvent(TypedDict, total=False):
     in_range: Optional[bool]  # tick_lower <= tick < tick_upper just before the event
     active_liquidity_delta: Optional[str]  # liquidity_delta in range, "0" out of range
     active_share: Optional[float]  # |active delta| / active L before (v3/v4); adds can exceed 1
+    active_share_reason: Optional[str]  # why active_share is None (rhc/054): pool_created | not_concentrated | pool_state_unknown | active_liquidity_unknown | no_active_liquidity
     share_of_reserves: Optional[float]  # v2 only, from the pair's Sync
     material: Optional[bool]  # a removal of >= 25 % of reserves / active liquidity
 
@@ -353,7 +354,7 @@ class RhcLpStreamEvent(TypedDict, total=False):
     in_range: Optional[bool]
     active_liquidity_delta: Optional[str]
     active_share: Optional[float]
-    active_share_reason: Optional[str]  # pool_created | not_concentrated | pool_state_unknown | no_active_liquidity
+    active_share_reason: Optional[str]  # pool_created | not_concentrated | pool_state_unknown | active_liquidity_unknown | no_active_liquidity
     share_of_reserves: Optional[float]
     material: Optional[bool]  # removal >= 25 %; None for adds / creations / unknown shares
     block_number: Optional[int]
@@ -2055,6 +2056,10 @@ class WalletPnlResponse(TypedDict, total=False):
     chain: str
     address: str
     window_days: int
+    # "incomplete" when a position has no proven cost basis or consideration.
+    completeness: str
+    # proceeds_unattributed | unknown_consideration | missing_cost_basis
+    incomplete_reasons: List[str]
     summary: WalletPnlSummary
     pnl_curve: List[PnlCurvePoint]
     closed_positions: List[ClosedPosition]

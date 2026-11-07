@@ -15,6 +15,8 @@ Robinhood Chain coverage is bundled into **every** MadeOnSol tier at no extra co
 
 > **Server update 2026-10-04 (no package change needed): RHC copy-trade rules follow any valid source wallet.** `source_wallets` no longer have to be tracked KOL wallets (`/rhc/kol/wallets`): any valid `0x` wallet fires, KOL membership is optional enrichment, and copy-trade sources do not use Wallet Tracker quota. Each rule reports `source_admission` (`any_wallet`) and `operational_state` (`eligible`, or an infrastructure state `monitoring_pending` / `monitoring_unavailable` / `source_capacity_unavailable`). `source_wallets_tracked` / `source_wallets_untracked`, `no_tracked_sources` and the `untracked_source_wallets` warning are legacy, still filled. Existing rules work without editing. Limits are unchanged: PRO 3 rules × 5 wallets, ULTRA 20 × 50, BUSINESS 100 × 250.
 
+> **New in 0.21.0: known-outcome PnL keys.** The RHC wallet PnL TypedDict gains `completeness` (`"complete"` / `"incomplete"`) and `incomplete_reasons` (`proceeds_unattributed`, `unknown_consideration`, `missing_cost_basis`). A position without a proven cost basis has `result` `"unknown"`, no ROI and no verdict; win rates count only known outcomes (live on the API since 2026-11-07). Types and docs only.
+
 > **New in 0.20.0: Deployer Hunter v2 types.** The deployer TypedDicts (`DeployerProfileRow` and the leaderboard/alerts/best-token rows) gain the v2 fields as optional keys (`rule_version` "v2.0", `resolved_launches`, `organic_runners`, `lifetime_rate`, `recent_rate`, `survival_1h_rate`, `manipulation_status`, `tier_reasons`, token `outcome`) plus `RhcDeployerActivity` (`activity` on the profile; `None` = not measured, never dormant). The API serves them after the server-side Deployer Hunter v2 cutover; the v1 keys stay in the responses with their v1 meaning and are marked deprecated. Types and docs only.
 
 > **New in 0.17.0: token lock provenance.** `RhcTokenLock` TypedDict + docstring: Token lock rows carry `provider` (identity decided by the locker contract address: `verified` only for known provider deployments; `compatible` = ABI match, operator not identified, no id / website / `lock_url`), `explorer` (Blockscout links), `price_usd`, `seconds_until_end`, `seconds_until_next_unlock` (server 2026-10-02). RHC withdrawals stay untracked (`withdrawn` null); LP rows never get usd / price / %. `token_locks()` also takes `cursor` (`pagination["next_cursor"]`, strict keyset paging). Additive only.
@@ -157,7 +159,7 @@ Base URL `https://madeonsol.com/api/v1`. All addresses are lowercase `0x` (40 he
 | `client.token_top_traders(address, limit=, offset=)` | `GET /api/v1/rhc/tokens/{address}/top-traders` | PRO+ |
 | `client.token_flow(address, window=)` | `GET /api/v1/rhc/tokens/{address}/flow` | PRO+ |
 | `client.token_peak_history(address, window=, curve=)` | `GET /api/v1/rhc/tokens/{address}/peak-history` | PRO+ |
-| `client.token_early_buyers(address, limit=)` — first 20 buyers ranked, with `position` / `still_holding` (`realized_eth` is a profit only when `position == "closed"`) | `GET /api/v1/rhc/tokens/{address}/early-buyers` | PRO+ |
+| `client.token_early_buyers(address, limit=)` — first 20 buyers ranked, with `position` / `still_holding`; legacy `realized_eth` means observed sell-minus-buy ETH flow, not verified FIFO profit even when closed | `GET /api/v1/rhc/tokens/{address}/early-buyers` | PRO+ |
 | `client.token_risk(address)` | `GET /api/v1/rhc/tokens/{address}/risk` | PRO+ |
 | `client.token_holders(address, limit=, offset=)` — exact holders + concentration from `Transfer` logs (check `verified`), plus `holder_growth` (`"1h"` / `"24h"` / `"7d"`: `entered`, `entered_still_holding`, `exited`, `net` ≈ Δ `holder_count`; pools/burns excluded, a window is `None` only when the chain had no ingested trades in it) | `GET /api/v1/rhc/tokens/{address}/holders` | PRO+ |
 
@@ -400,7 +402,7 @@ for d in lb["deployers"]:
 prof = client.deployer_hunter_profile("0x1111111111111111111111111111111111111111")
 print(prof["is_deployer"], prof.get("recent_tokens_count"))
 
-# Smart-money wallet ranking — net_eth is realized net flow (sell − buy)
+# Smart-money wallet ranking — net_eth is observed ETH flow (sell − buy), not FIFO profit
 sm = client.alpha_wallets(classification="smart_money", min_memecoin_share=0.7, sort="net_eth", limit=25)
 for w in sm["wallets"]:
     print(w["wallet"], w["classification"], w["net_eth"], "ETH", w["win_rate"])
