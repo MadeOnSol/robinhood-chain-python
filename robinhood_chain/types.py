@@ -859,6 +859,9 @@ CandlesResponse = TypedDict(
         "count": int,
         "truncated": bool,  # True when the page budget ran out before limit/from was reached
         "covered_from": Optional[str],  # oldest instant actually searched
+        "as_of": str,  # 2026-11-07: response assembly time
+        "open_bucket_start": str,  # 2026-11-07: still-open bucket start; candles at or after it will change
+        "gap_fill": str,  # 2026-11-07: "none" = stored candles only, never synthesized; trades can be 0
     },
     total=False,
 )
