@@ -1667,8 +1667,11 @@ class RobinhoodClient:
         offset: int | None = None,
         after: str | None = None,
         include_wallet_flags: bool | None = None,
-    ) -> dict:
+    ) -> t.RhcTokenHoldersResponse:
         """Exact holder set and concentration for a Robinhood Chain token (PRO+).
+
+        Returns :class:`~robinhood_chain.types.RhcTokenHoldersResponse` (typed
+        since 0.23.1; a plain ``dict`` at runtime).
 
         ``include_wallet_flags=True`` opts in to per-holder ``wallet_flags`` and a
         top-level ``wallet_flags_meta`` (current page only). ``False``/``None`` with

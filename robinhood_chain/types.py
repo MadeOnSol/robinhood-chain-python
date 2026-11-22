@@ -1033,6 +1033,130 @@ when the chain had no ingested trades in it. Access as ``growth["24h"]``.
 """
 
 
+class RhcHolderLabelCoverage(TypedDict, total=False):
+    """Per-label evidence: ``evaluated == False`` means no sufficient evidence, NOT a verified negative."""
+
+    evaluated: bool
+    reason: str
+
+
+class RhcHolderWalletFlags(TypedDict, total=False):
+    """Per-holder flags (only with ``include_wallet_flags=True``; ``None`` for pools, burns,
+    invalid addresses or an unavailable source). RHC has no sniper or wallet-level bundler
+    classifier: ``is_sniper`` / ``is_bundler`` are always ``None``."""
+
+    is_sniper: Optional[bool]
+    is_bundler: Optional[bool]
+    is_kol: bool
+    is_alpha_tracked: bool
+    likely_bot: Optional[bool]
+    is_dumper: bool
+    dump_cluster_as_of: Optional[str]
+    label_coverage: Dict[str, RhcHolderLabelCoverage]
+
+
+class RhcTokenHolder(TypedDict, total=False):
+    """One holder row. ``balance`` is a raw uint256 decimal STRING: do not coerce it to a float."""
+
+    holder: str
+    balance: str
+    share: Optional[float]  # balance / non-burned supply (pools INCLUDED); None on burn rows
+    share_of_supply: Optional[float]  # balance / total folded supply (pools and burns included); None = unknown
+    share_of_circulating: Optional[float]  # concentration basis; None on pool/burn rows or unknown
+    last_block: Optional[int]
+    is_pool: bool
+    is_burn: bool
+    is_deployer: bool
+    wallet_flags: Optional[RhcHolderWalletFlags]  # only with include_wallet_flags=True
+
+
+class RhcHolderWalletFlagsMeta(TypedDict, total=False):
+    """``wallet_flags_meta`` (only with ``include_wallet_flags=True``, current page only). Open: the server may add keys."""
+
+    status: str  # available | partial | unavailable
+    rule_version: str
+    source: str
+    labels_without_rhc_source: List[str]  # ["sniper", "bundler"]: always None on this chain
+    skipped_known_pools_and_burns: int
+    population: str
+    note: str
+    read_scope: str
+
+
+class RhcHolderConcentration(TypedDict, total=False):
+    """Concentration over circulating supply (pools and burns excluded).
+
+    ``holder_count`` is ``None`` (never 0) without fold data: read ``holder_count_status``.
+    """
+
+    holder_count: Optional[int]
+    holder_count_status: str  # measured | not_indexed | unknown
+    circulating: Optional[str]  # raw uint256 decimal string
+    top1_share: Optional[float]
+    top10_share: Optional[float]
+    top50_share: Optional[float]
+    hhi: Optional[float]
+    pool_held_pct: Optional[float]
+    burned_pct: Optional[float]
+    deployer_pct: Optional[float]
+
+
+class RhcHolderHistoryCoverage(TypedDict, total=False):
+    """Per-token history continuity of the Transfer-log fold (present only when the server's coverage read is on)."""
+
+    state: str  # verified_interval | recovery_pending | partial_history
+    history: str
+    reason: Optional[str]
+    fold_from_block: Optional[int]
+    compared_at_block: Optional[int]
+    verified_at_block: Optional[int]
+
+
+class RhcHolderReconciliation(TypedDict, total=False):
+    """``recon_supply`` vs ``chain_supply`` at ``recon_block`` (supplies are raw uint256 decimal strings)."""
+
+    recon_ok: bool
+    recon_supply: Optional[str]
+    chain_supply: Optional[str]
+    recon_block: Optional[int]
+    checked_at: Optional[str]
+
+
+class RhcHolderSource(TypedDict, total=False):
+    """Method, sweep cursor and completeness of the holder fold."""
+
+    method: str  # erc20_transfer_log_replay
+    scanned_to_block: Optional[int]
+    backfill_complete: bool
+    last_sweep_at: Optional[str]
+    note: str
+
+
+class RhcTokenHoldersResponse(TypedDict, total=False):
+    """``GET /rhc/tokens/{address}/holders`` (PRO+). **Check ``verified`` first**: ``True`` only
+    when the reconstructed supply equals on-chain ``totalSupply()`` at a pinned block."""
+
+    chain: str  # "robinhood"
+    token_address: str
+    verified: bool
+    unverified_reason: Optional[str]
+    holders: List[RhcTokenHolder]
+    count: int
+    limit: int
+    offset: int
+    has_more: bool
+    next_after: Optional[str]  # keyset cursor: pass unchanged as `after`; None on the last page
+    after: Optional[str]  # echo of the cursor this page was read from
+    concentration: Optional[RhcHolderConcentration]
+    share_basis: Dict[str, Any]
+    holder_growth: Optional[HolderGrowth]
+    history_coverage: RhcHolderHistoryCoverage  # only when the server's coverage read is on
+    reconciliation: Optional[RhcHolderReconciliation]
+    source: RhcHolderSource
+    wallet_flags_meta: RhcHolderWalletFlagsMeta  # only with include_wallet_flags=True
+    data_contract: DataContract  # rhc-holders.v1; absent on older servers
+
+
 # ── /rhc/tokens/{address}/early-buyers ──
 
 
