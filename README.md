@@ -15,6 +15,8 @@ Robinhood Chain coverage is bundled into **every** MadeOnSol tier at no extra co
 
 > **Server update 2026-10-04 (no package change needed): RHC copy-trade rules follow any valid source wallet.** `source_wallets` no longer have to be tracked KOL wallets (`/rhc/kol/wallets`): any valid `0x` wallet fires, KOL membership is optional enrichment, and copy-trade sources do not use Wallet Tracker quota. Each rule reports `source_admission` (`any_wallet`) and `operational_state` (`eligible`, or an infrastructure state `monitoring_pending` / `monitoring_unavailable` / `source_capacity_unavailable`). `source_wallets_tracked` / `source_wallets_untracked`, `no_tracked_sources` and the `untracked_source_wallets` warning are legacy, still filled. Existing rules work without editing. Limits are unchanged: PRO 3 rules × 5 wallets, ULTRA 20 × 50, BUSINESS 100 × 250.
 
+> **New in 0.23.0: data contract types, project metadata and async top-traders FIFO (additive).** New TypedDicts `DataContract`, `DataContractIngestWatermark`, `DataContractRhcWriterState` and `TokenProjectMetadata`; trades and wallet PnL responses gain `data_contract` (`rhc-trades.v1`, `rhc-wallet-pnl.v1`) and token responses `project`. Trade rows gain `token_amount`, `token_amount_raw`, `token_decimals`, `quote`, `quote_amount_raw` and `quote_decimals`. New `fifo_job(job_key)` polls a queued top-traders FIFO computation (`FifoJobPollResponse`). `wallet_pnl(address, scope="recent")` reads the most recent trades only, labelled with `scope`, `trades_used`, `from` and `to`; `incomplete_reasons` can be `time_budget` or `scope_recent`. The stream client deduplicates `token:trade` frames on id plus mint. Payment behaviour is unchanged.
+
 > **New in 0.22.0: candle metadata keys.** The RHC candle TypedDict gains `as_of`, `open_bucket_start` (candles at or after it can still change) and `gap_fill` (`"none"`: only stored candles, never synthesized). Types and docs only.
 
 > **New in 0.21.0: known-outcome PnL keys.** The RHC wallet PnL TypedDict gains `completeness` (`"complete"` / `"incomplete"`) and `incomplete_reasons` (`proceeds_unattributed`, `unknown_consideration`, `missing_cost_basis`). A position without a proven cost basis has `result` `"unknown"`, no ROI and no verdict; win rates count only known outcomes (live on the API since 2026-11-07). Types and docs only.
@@ -48,6 +50,8 @@ Robinhood Chain coverage is bundled into **every** MadeOnSol tier at no extra co
 
 > **New in 0.5.0 — real-time WebSocket streaming.** A managed stream client (`client.stream()`) over `wss://madeonsol.com/ws/v1/stream` with auto-reconnect, token handling and typed callbacks, covering all six RHC channels — the KOL tape, the full DEX firehose, and the four rule-engine push channels. Channel names are the **canonical** server registry (`rhc:dex_trades`, not the `rhc:trades` spelling some 0.4.0 SDKs used — the server still accepts that as a deprecated alias). Needs the `stream` extra: `pip install "robinhood-chain[stream]"`. See [Real-time streaming](#real-time-streaming-new-in-050).
 
+Holder concentration, bundle share, per-token top traders and wallet profiles can be researched with the [x402 token research guide](https://madeonsol.com/docs/x402-token-research). Each RHC request has its own native USDG offer. Compare the amount in the challenge with the configured budget before signing.
+
 ## Quick start (10 seconds)
 
 ```bash
@@ -69,7 +73,7 @@ for t in feed["trades"]:
 
 ## Authentication
 
-Two modes. **Key mode** — Bearer `msk_` API key, the same key and base URL as the Solana MadeOnSol API, every operation listed below. **Keyless x402 mode** (0.7.0) — `private_key=` of an EVM wallet holding USDG on Robinhood Chain pays per call on the 10-endpoint rail documented at [madeonsol.com/robinhood/x402](https://madeonsol.com/robinhood/x402); needs `pip install "robinhood-chain[x402]"`.
+Two modes. **Key mode** — Bearer `msk_` API key, the same key and base URL as the Solana MadeOnSol API, every operation listed below. **Keyless x402 mode** (0.7.0) — `private_key=` of an EVM wallet holding USDG on Robinhood Chain pays per call on the 13-endpoint rail documented at [madeonsol.com/robinhood/x402](https://madeonsol.com/robinhood/x402); needs `pip install "robinhood-chain[x402]"`.
 
 ```python
 import os

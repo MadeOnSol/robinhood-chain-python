@@ -44,10 +44,13 @@ BASE_URL = "https://madeonsol.com/api/v1"
 CHAIN_ID = 4663
 
 # ── Keyless x402 rail (USDG on Robinhood Chain) — since 0.7.0 ───────────────
-# The 10 endpoints callable without an API key. Kept in sync with the server's
+# The 13 endpoints callable without an API key. Kept in sync with the server's
 # X402_PRICES; GET https://madeonsol.com/api/x402/rhc is the source of truth.
 X402_BASE_URL = "https://madeonsol.com/api/x402"
 KEYLESS_ENDPOINTS = (
+    "/rhc/tokens/{address}/bundle-share",
+    "/rhc/tokens/{address}/top-traders",
+    "/rhc/wallet/{address}",
     "/rhc/kol/feed",
     "/rhc/kol/hot-tokens",
     "/rhc/kol/leaderboard",
@@ -139,7 +142,7 @@ class RobinhoodClient:
             are bundled into every tier. Key mode: all methods.
         private_key: Keyless x402 mode (since 0.7.0) — hex private key
             (``0x...``) of an EVM wallet holding USDG on Robinhood Chain. Pays
-            per call in USDG on the 10 keyless endpoints (``KEYLESS_ENDPOINTS``);
+            per call in USDG on the 13 keyless endpoints (``KEYLESS_ENDPOINTS``);
             every other method raises ``KeylessNotAvailableError``. Needs the
             optional extra ``robinhood-chain[x402]`` (eth-account). Ignored when
             ``api_key`` is also given. Read it from the environment — never
@@ -1448,7 +1451,8 @@ class RobinhoodClient:
         return self._get(f"/rhc/tokens/{address}/bundle", params={"include_balances": include_balances})
 
     def token_top_traders(
-        self, address: str, *, limit: int | None = None, offset: int | None = None
+        self, address: str, *, limit: int | None = None, offset: int | None = None,
+        respond_async: bool | None = None,
     ) -> dict:
         """Wallets ranked by observed ETH flow on a Robinhood Chain token (PRO+).
 
@@ -1466,13 +1470,31 @@ class RobinhoodClient:
             address: Token address (``0x`` + 40 hex).
             limit: Rows to return. Capped at 50 on PRO, 200 on ULTRA/BUSINESS.
             offset: Page offset.
+            respond_async: ``True`` opts this request in to the async FIFO
+                outcome (sent as ``async=true``, same as ``Prefer: respond-async``)
+                when the server offers it; see ``async_status`` in the response.
 
         Route: ``GET /api/v1/rhc/tokens/{address}/top-traders``. Tier: PRO+.
         """
         return self._get(
             f"/rhc/tokens/{address}/top-traders",
-            params={"limit": limit, "offset": offset},
+            params={"limit": limit, "offset": offset, "async": "true" if respond_async else None},
         )
+
+    def fifo_job(self, job_key: str) -> t.FifoJobPollResponse:
+        """Poll a queued top-traders FIFO computation (PRO+).
+
+        ``job_key`` is ``fifo_job.job_key`` from a :meth:`token_top_traders`
+        answer with ``fifo_status == "pending"``. One read, never queues work.
+        Only ``status == "ready"`` (``complete`` true) carries rows in
+        ``traders``; ``pending`` (HTTP 202, poll again after
+        ``retry_after_seconds``), ``failed``, ``expired`` and ``unknown`` are
+        incomplete answers with ``traders == []``, never zeros. Accounts without
+        the async FIFO outcome get 404 ``fifo_async_not_enabled``.
+
+        Route: ``GET /api/v1/rhc/fifo-jobs/{job_key}``. Tier: PRO+. Key mode only.
+        """
+        return self._get(f"/rhc/fifo-jobs/{job_key}")
 
     def token_flow(self, address: str, *, window: str | None = None) -> dict:
         """Net buy/sell flow by trader cohort on a Robinhood Chain token (PRO+).
@@ -1652,7 +1674,11 @@ class RobinhoodClient:
         top-level ``wallet_flags_meta`` (current page only). ``False``/``None`` with
         ``label_coverage[label].evaluated == False`` means insufficient evidence,
         not a verified negative; RHC has no sniper or wallet-level bundler
-        classifier, so those flags are always ``None``.
+        classifier, so those flags are always ``None``. ``wallet_flags_meta`` keys:
+        ``status`` (available / partial / unavailable), ``rule_version``,
+        ``source``, ``labels_without_rhc_source`` (``["sniper", "bundler"]``),
+        ``skipped_known_pools_and_burns`` (int), ``population``, ``note`` and
+        ``read_scope``.
 
         Balances are folded from ERC-20 ``Transfer`` logs — **not** derived from
         trades — and reconciled against on-chain ``totalSupply()`` at a pinned
@@ -2180,7 +2206,7 @@ class RobinhoodClient:
         """
         return self._get(f"/rhc/wallet/{address}")
 
-    def wallet_pnl(self, address: str) -> t.WalletPnlResponse:
+    def wallet_pnl(self, address: str, scope: Optional[str] = None) -> t.WalletPnlResponse:
         """Trading profit from observed RHC wallet trades over 90 days (PRO+).
 
         Realized/unrealized split, a daily realized curve, every closed
@@ -2200,10 +2226,16 @@ class RobinhoodClient:
 
         Args:
             address: Wallet EVM address (``0x`` + 40 hex).
+            scope: ``"full"`` (default, the whole 90-day window; a wallet over
+                50,000 trades is refused 422 ``wallet_too_large``) or
+                ``"recent"`` (PnL over the most recent trades that fit the
+                3-second answer budget, at most 10,000, never refused for size;
+                labelled with ``scope``, ``trades_used``, ``from``, ``to`` and
+                ``covers_full_window``).
 
         Route: ``GET /api/v1/rhc/wallet/{address}/pnl``. Tier: PRO+.
         """
-        return self._get(f"/rhc/wallet/{address}/pnl")
+        return self._get(f"/rhc/wallet/{address}/pnl", params={"scope": scope})
 
     def wallet_positions(self, address: str) -> t.WalletPositionsResponse:
         """Open trade positions with current on-chain balance checks (PRO+).
@@ -3144,6 +3176,7 @@ _GET_ENDPOINTS = frozenset(
         "token_buyer_quality",
         "token_bundle",
         "token_top_traders",
+        "fifo_job",
         "token_flow",
         "token_peak_history",
         "token_early_buyers",

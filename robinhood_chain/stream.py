@@ -52,6 +52,7 @@ from urllib.parse import quote
 #   rhc:kol:first_touches       - broadcast first-touch feed                  (PRO+)
 #   rhc:token_locks             - token lock / vesting contracts created      (PRO+)
 #   rhc:token_prices            - per-token price ticks for filters.addresses
+#   rhc:token_holders           - per-token holder state for filters.addresses (snapshot, then changes)
 #                                 (address-scoped, 25/100/250 per connection):
 #                                 one snapshot frame per address (snapshot=True)
 #                                 then <= 1 tick / address / 250 ms, each with
@@ -101,6 +102,7 @@ CHANNELS = (
     "rhc:wallet_scores",
     "rhc:dev_activity",
     "rhc:token_bundles",
+    "rhc:token_holders",
 )
 
 # Deprecated spellings the server still accepts (acked under the canonical
@@ -122,6 +124,7 @@ EVENT_NAMES = (
     "rhc:token_unlock_upcoming",   # on rhc:token_locks with filters["lifecycle"] = True
     "rhc:token_unlock_available",  # same; claimable per the schedule, NOT claimed
     "rhc:token_price",  # on rhc:token_prices; the frame's snapshot=True marks the per-address snapshot
+    "rhc:token_holders",  # on rhc:token_holders (data.type snapshot | changes)
     "rhc:lp_event",     # on rhc:lp_events (ULTRA+)
     # WS Phase 4 (2026-09-23)
     "rhc:candle_closed",          # on rhc:token_candles — the stored 1-minute row, revision 0
@@ -161,6 +164,15 @@ _SUB_ID_RE = re.compile(r"^[A-Za-z0-9_.-]{1,64}$")
 def _sub_id_of(msg: Dict[str, Any]) -> str:
     v = msg.get("sub_id")
     return v if isinstance(v, str) and v else DEFAULT_SUB_ID
+
+
+def _trade_mint_suffix(msg: Dict[str, Any]) -> str:
+    """NUL + mint for a token:trade frame (part of the dedupe key), else ""."""
+    if msg.get("event") != "token:trade":
+        return ""
+    d = msg.get("data")
+    m = (d.get("mint") or d.get("token_mint")) if isinstance(d, dict) else None
+    return f"\x00{m}" if isinstance(m, str) and m else ""
 
 
 class StreamConnectionLimitError(RuntimeError):
@@ -1227,8 +1239,11 @@ class RobinhoodStream:
         fid = str(raw_id) if isinstance(raw_id, (str, int)) and not isinstance(raw_id, bool) else None
         if fid is not None and self.dedupe_size > 0:
             # Dedupe is per (sub_id, channel, id): the same event delivered under
-            # two named subscriptions is two legitimate deliveries.
-            key = f"{_sub_id_of(msg)}\x00{msg.get('channel')}\x00{fid}"
+            # two named subscriptions is two legitimate deliveries. token:trade
+            # frames add the mint: both legs of a token-for-token swap share one
+            # event_id, and a server older than the 2026-11-21 id change sends
+            # that bare event_id as the frame id.
+            key = f"{_sub_id_of(msg)}\x00{msg.get('channel')}\x00{fid}{_trade_mint_suffix(msg)}"
             if key in self._seen:
                 self._seen.move_to_end(key)
                 if in_replay and self._recovery is not None:

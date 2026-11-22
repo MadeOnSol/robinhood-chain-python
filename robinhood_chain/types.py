@@ -230,6 +230,12 @@ class DexTrade(TypedDict, total=False):
     action: Optional[str]
     eth_amount: Optional[float]
     price_native: Optional[float]
+    token_amount: Optional[float]  # 2026-11-14: token_amount_raw / 10**token_decimals, else eth_amount / price_native, else None
+    token_amount_raw: Optional[str]  # exact raw integer of the token leg (uint256 decimal string)
+    token_decimals: Optional[int]
+    quote: Optional[Dict[str, Any]]  # the other side of this pool swap: {address, symbol, decimals}
+    quote_amount_raw: Optional[str]
+    quote_decimals: Optional[int]
     price_usd: Optional[float]
     mc_usd_at_trade: Optional[float]
     gas_price: Optional[float]
@@ -248,6 +254,7 @@ class TradesResponse(TypedDict, total=False):
     count: int
     has_more: bool
     next_before: Optional[str]  # opaque (block_time, id) cursor; None when has_more is False
+    data_contract: DataContract  # server 2026-11 (rhc-trades.v1); absent on older servers
 
 
 # ── /rhc/lp-events ──
@@ -780,7 +787,29 @@ class TokenKolActivity(TypedDict, total=False):
     sample_size: int  # fallback sample only
 
 
+class TokenProjectMetadata(TypedDict, total=False):
+    name: Optional[str]
+    symbol: Optional[str]
+    description: Optional[str]
+    image_url: Optional[str]
+    website: Optional[str]
+    twitter: Optional[str]
+    telegram: Optional[str]
+    discord: Optional[str]
+    github: Optional[str]
+    created_on: Optional[str]
+    source: Optional[str]
+    observed_at: Optional[str]
+    sources: Dict[str, Dict[str, str]]
+    metadata: Optional[Dict[str, Any]]
+    onchain_metadata: Optional[Dict[str, Any]]
+    additional_documents: List[Dict[str, Any]]
+    metadata_truncated: bool
+    website_check: Dict[str, str]
+
+
 class TokenDetail(TypedDict, total=False):
+    project: TokenProjectMetadata
     chain: str
     token_address: str
     symbol: Optional[str]
@@ -2043,6 +2072,12 @@ class OpenPosition(TypedDict, total=False):
     last_buy_at: Optional[str]
 
 
+class WalletPnlTimeBudget(TypedDict, total=False):
+    budget_ms: int
+    trades_read: int
+    complete: bool  # always False
+
+
 class WalletPnlNotes(TypedDict, total=False):
     denomination: str  # always 'ETH'
     cost_basis_observable_from: str
@@ -2053,22 +2088,37 @@ class WalletPnlNotes(TypedDict, total=False):
     trades_unsized: int
     partial: bool
     partial_reason: str
+    # Server 2026-11-22: present only when the 3-second answer budget ended the trade read (never cached).
+    time_budget: WalletPnlTimeBudget
 
 
-class WalletPnlResponse(TypedDict, total=False):
+# `from` is a Python keyword, so the ?scope=recent range uses the functional TypedDict form (server 2026-11-22).
+_WalletPnlScopeRange = TypedDict("_WalletPnlScopeRange", {"from": Optional[str], "to": Optional[str]}, total=False)
+
+
+class WalletPnlResponse(_WalletPnlScopeRange, total=False):
     chain: str
     address: str
     window_days: int
     # "incomplete" when a position has no proven cost basis or consideration.
     completeness: str
-    # proceeds_unattributed | unknown_consideration | missing_cost_basis
+    # proceeds_unattributed | unknown_consideration | missing_cost_basis | time_budget | scope_recent
     incomplete_reasons: List[str]
+    # Server 2026-11-22, ?scope=recent only: PnL over the most recent trades (at most trade_cap).
+    scope: str  # "recent_trades"
+    trades_used: int
+    trade_cap: int
+    # from / to (oldest / newest trade covered) are declared on _WalletPnlScopeRange.
+    # False = older trades exist or may exist (incomplete + scope_recent; open positions carry pre_scope_cost_basis "unknown").
+    covers_full_window: bool
+    truncated_by: Optional[str]  # "trade_cap" | "time_budget"
     summary: WalletPnlSummary
     pnl_curve: List[PnlCurvePoint]
     closed_positions: List[ClosedPosition]
     open_positions: List[OpenPosition]
     notes: WalletPnlNotes
     cache_hit: bool
+    data_contract: DataContract  # server 2026-11 (rhc-wallet-pnl.v1); absent on older servers
 
 
 class HoldingsSummary(TypedDict, total=False):
@@ -2380,3 +2430,93 @@ class TokenUnlocksResponse(TypedDict, total=False):
     pagination: Dict[str, Any]
     coverage: RhcLockCoverage
     meta: Dict[str, Any]
+
+
+# ── data_contract (server 2026-11): trades, holders and wallet PnL ──
+
+
+class DataContractIngestWatermark(TypedDict, total=False):
+    """A position recorded by the WRITER of the source table (never a derived time)."""
+
+    source: str  # signal_recovery_checkpoints | rhc_holder_fold | holder_index
+    collector: str
+    stream: str
+    position: int
+    position_unit: str  # "slot" | "block"
+    position_time: Optional[str]
+    recorded_at: Optional[str]
+    recorded_age_seconds: Optional[int]
+    semantics: str
+    # Freshness bound: status "measured" (verified) only when recorded_age_seconds <= this (RHC trades 30 s).
+    fresh_within_seconds: int
+    # RHC trades / PnL only: rhc-dex-stream's state at its last swaps:committed write.
+    writer_state: Optional["DataContractRhcWriterState"]
+
+
+class DataContractRhcWriterState(TypedDict, total=False):
+    """rhc-dex-stream's own state at its last checkpoint write (server 2026-11-21)."""
+
+    head_block: Optional[int]
+    lag_blocks: Optional[int]  # head_block - position
+    binding: Optional[str]  # received | work | loss_owed | owed_window | reconnect_owed
+    open_loss_owed_ranges: Optional[int]  # 0 = none open
+    lowest_open_loss_owed_block: Optional[int]
+
+
+class FifoJobTraderFifo(TypedDict, total=False):
+    """FIFO block of one wallet (same as top-traders ``traders[].fifo``). Open lots are NOT balances."""
+
+    realized_pnl_eth: float
+    roi: Optional[float]
+    cost_basis_matched_eth: float
+    bought_eth: float
+    sold_eth: float
+    unmatched_sell_tokens: float
+    cost_basis_complete: bool
+    fifo_open_tokens: float
+    open_cost_basis_eth: float
+    sized_trades: int
+    unpriced_trades: int
+    unsized_trades: int
+
+
+class FifoJobTrader(TypedDict, total=False):
+    trader_eoa: str
+    fifo: FifoJobTraderFifo
+
+
+class FifoJobPollResponse(TypedDict, total=False):
+    """``GET /rhc/fifo-jobs/{job_key}``. Only ``status == "ready"`` is complete; other states have ``traders == []``."""
+
+    chain: str
+    job_key: str
+    status: str  # pending | ready | failed | expired | unknown
+    complete: bool
+    requested_at: Optional[str]
+    completed_at: Optional[str]
+    expires_at: Optional[str]
+    retry_after_seconds: Optional[int]
+    fifo_as_of: Optional[str]
+    fifo_method_version: int
+    traders: List[FifoJobTrader]
+    count: int
+    fifo_note: str
+
+
+class DataContract(TypedDict, total=False):
+    """Evidence vocabulary: "verified" | "inferred" | "unknown" (unknown is never zero)."""
+
+    version: str  # rhc-trades.v1 | rhc-holders.v1 | rhc-wallet-pnl.v1 | ...
+    assembled_at: str  # response assembly time, NOT source freshness
+    source_as_of: Optional[str]
+    source_as_of_evidence: str
+    source_as_of_basis: str
+    source_cursor: Optional[Dict[str, Any]]  # {"position": int, "unit": "slot" | "block"}
+    # None when unmeasured or not applicable; present with "stale" (a lower bound, never verified).
+    ingest_watermark: Optional[DataContractIngestWatermark]
+    ingest_watermark_status: str  # measured | stale | unmeasured | not_applicable
+    ingest_watermark_evidence: str
+    ingest_note: str
+    method: Dict[str, Any]
+    coverage: Dict[str, Any]
+    evidence: Dict[str, str]
