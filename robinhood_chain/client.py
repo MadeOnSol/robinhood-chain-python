@@ -21,7 +21,7 @@ import re
 import secrets
 import time
 from importlib.metadata import version as _pkg_version, PackageNotFoundError
-from typing import Any, Dict, Optional, Sequence
+from typing import Any, Dict, Optional, Sequence, Union
 
 import httpx
 
@@ -980,6 +980,7 @@ class RobinhoodClient:
         action: Optional[str] = None,
         min_eth: Optional[float] = None,
         before: Optional[str] = None,
+        exact_integers: Optional[bool] = None,
     ) -> t.TradesResponse:
         """Robinhood Chain DEX trade tape (PRO+).
 
@@ -1009,6 +1010,7 @@ class RobinhoodClient:
                 "action": action,
                 "min_eth": min_eth,
                 "before": before,
+                "exact_integers": exact_integers,
             },
         )
 
@@ -1329,7 +1331,7 @@ class RobinhoodClient:
             {"sort": sort, "limit": limit, "symbol": symbol, "q": q},
         )
 
-    def token(self, address: str) -> t.TokenDetail:
+    def token(self, address: str, *, exact_integers: Optional[bool] = None) -> t.TokenDetail:
         """Robinhood Chain token bundle/snapshot (BASIC+).
 
         Full snapshot for one token: metadata, live price/MC/FDV, peak MC +
@@ -1341,8 +1343,11 @@ class RobinhoodClient:
 
         Route: ``GET /api/v1/rhc/tokens/{address}``. Tier: BASIC. 404 if the
         token is not found on Robinhood Chain.
+
+        exact_integers=True (2026-12 opt-in): total_supply_raw and every pool's
+        reserve0 / reserve1 / sqrt_price_x96 as exact decimal strings.
         """
-        return self._get(f"/rhc/tokens/{address}")
+        return self._get(f"/rhc/tokens/{address}", {"exact_integers": exact_integers})
 
     def token_candles(
         self,
@@ -1496,6 +1501,34 @@ class RobinhoodClient:
         """
         return self._get(f"/rhc/fifo-jobs/{job_key}")
 
+    def token_intelligence(
+        self, address: str, *, include: Union[str, Sequence[str]]
+    ) -> t.TokenIntelligenceResponse:
+        """Include-scoped token intelligence for terminal panels (PRO+).
+
+        Name every module you render (no default): any of ``snapshot``,
+        ``risk``, ``buyer_quality``, ``holders``, ``holder_count``, ``flow``,
+        ``kol``, ``locks``, ``top_traders`` (see
+        ``types.TOKEN_INTELLIGENCE_MODULES``). At most 5 modules and total cost 8
+        (snapshot 2, risk 2, buyer_quality 2, holders 3, holder_count 1, flow 3,
+        kol 1, locks 1, top_traders 2); over budget is HTTP 400
+        ``include_budget_exceeded`` before any read.
+
+        Each module carries its own ``status`` (``ready`` | ``partial_history`` |
+        ``unverified`` | ``unavailable`` | ``timeout``), the source's ``as_of``,
+        ``provenance`` and history ``coverage``. One module failing never fails or
+        zeroes another; a module without a real answer has no ``data``. The
+        whole call counts as one API call.
+
+        Args:
+            address: Token address (``0x`` + 40 hex).
+            include: Module ids as a list or a comma-separated string. Required.
+
+        Route: ``GET /api/v1/rhc/tokens/{address}/intelligence``. Tier: PRO+. Key mode only.
+        """
+        modules = include if isinstance(include, str) else ",".join(include)
+        return self._get(f"/rhc/tokens/{address}/intelligence", params={"include": modules})
+
     def token_flow(self, address: str, *, window: str | None = None) -> dict:
         """Net buy/sell flow by trader cohort on a Robinhood Chain token (PRO+).
 
@@ -1634,7 +1667,7 @@ class RobinhoodClient:
                     "include_scout_scores": include_scout_scores},
         )
 
-    def token_risk(self, address: str) -> dict:
+    def token_risk(self, address: str) -> t.RhcTokenRiskResponse:
         """EVM-native risk assessment, computed LIVE on-chain (PRO+).
 
         **Not a port of the Solana risk model.** EVM has no mint or freeze
@@ -1645,12 +1678,30 @@ class RobinhoodClient:
         The signals that discriminate here are proxy upgradeability, LP custody
         and above all **sellability**, which is simulated at the chain head via a
         router call with state overrides and is never cached — whether a token can
-        be sold changes the moment an owner flips a setting.
+        be sold changes the moment an owner flips a setting. The sell runs from a
+        fresh test wallet (``sellability.simulation.wallet_scope ==
+        "synthetic_fresh_wallet"``): ``"yes"`` holds for that wallet, route, amount
+        and block only and does not prove an existing holder can sell (owner-set
+        per-wallet blocks, allow/deny lists, holding-time, launch-age or volume
+        limits and later rate changes are invisible to it). Measured tax sides
+        carry the same ``wallet_scope``; a declared rate has none.
 
         Note ``owner.model == "none"`` (no owner function exists) is a different
         answer from ``"renounced"``. ``lp_custody`` is read only for uniswap-v2
         pools; v3/v4 liquidity sits in an LP NFT and reports ``"unknown"`` rather
         than being guessed.
+
+        Today ``score`` covers contract capabilities and sellability only
+        (holders, deployer, LP removals, bots, taxes and depth do not move it
+        yet); risk v2 makes it the full safety score (higher is better, colour,
+        alerts) and keeps the contract-only value as ``contract_score``. Buy/sell
+        tax arrives as ``taxes`` + ``buy_tax_bps`` / ``sell_tax_bps`` once the
+        server enables it (absent otherwise; ``None`` = not measured, never 0).
+        ``band``, ``top10_pct``, ``deployer_pct``, ``transfer_fee_bps`` and
+        ``bot_dominated`` are not on this response yet: use :meth:`token_holders`
+        (``concentration``, nested) and :meth:`token_buyer_quality`.
+
+        Returns :class:`~robinhood_chain.types.RhcTokenRiskResponse`.
 
         Args:
             address: Token address (``0x`` + 40 hex).
@@ -2302,6 +2353,35 @@ class RobinhoodClient:
                 "action": action,
                 "token": token,
             },
+        )
+
+    def wallet_funding(
+        self, address: str, *, limit: Optional[int] = None, offset: Optional[int] = None
+    ) -> t.WalletFundingResponse:
+        """Shared-funder evidence for a Robinhood Chain wallet (PRO+).
+
+        Addresses that sent a qualifying native ETH or ERC-20 transfer to this
+        wallet AND to other tracked wallets (KOL EVM wallets, elite/good
+        deployers), with the supporting transactions, plus the additive
+        ``direct_funding`` block (where THIS wallet was funded from). Evidence of
+        a funding connection, not proof of common ownership. Raw amounts stay
+        exact strings (``amount_raw``). Forward-looking coverage from monitoring
+        start; internal (contract to wallet) ETH transfers are not observed.
+
+        Tiering: direct facts are PRO; the cross-wallet ``relationships`` counts
+        on each funding fact are ULTRA+ and absent below ULTRA. A failed
+        relationships read is ``None``, never 0. ``status == "ok"`` with an
+        empty ``shared_funders`` means none OBSERVED within coverage.
+
+        Args:
+            address: Wallet EVM address (``0x`` + 40 hex).
+            limit: Shared funders per page (1–20, default 10).
+            offset: 0–100, default 0.
+
+        Route: ``GET /api/v1/rhc/wallet/{address}/funding``. Tier: PRO+. Key mode only.
+        """
+        return self._get(
+            f"/rhc/wallet/{address}/funding", {"limit": limit, "offset": offset}
         )
 
     # ── Wallet tracker (watchlist) ─────────────────────────────────────────
@@ -3180,6 +3260,7 @@ _GET_ENDPOINTS = frozenset(
         "token_bundle",
         "token_top_traders",
         "fifo_job",
+        "token_intelligence",
         "token_flow",
         "token_peak_history",
         "token_early_buyers",
@@ -3195,6 +3276,7 @@ _GET_ENDPOINTS = frozenset(
         "deployer_hunter_tokens",
         "deployer_hunter_history",
         "alpha_wallets",
+        "wallet_funding",
         # Rule-engine reads.
         "copytrade_subscriptions_list",
         "copytrade_subscriptions_get",
