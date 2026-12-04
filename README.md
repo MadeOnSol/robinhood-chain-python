@@ -136,7 +136,7 @@ undo a submitted proof. Existing `timeout` still bounds each HTTP phase.
 
 ## Endpoints — every Robinhood Chain operation
 
-Base URL `https://madeonsol.com/api/v1`. All addresses are lowercase `0x` (40 hex). Everything is a GET except the two batch POSTs and the four rule engines, which are full CRUD.
+Base URL `https://madeonsol.com/api/v1`. All addresses are lowercase `0x` (40 hex). Everything is a GET except the two batch POSTs, the three watchlist mutations and the four rule engines, which are full CRUD.
 
 ### KOL intelligence
 
@@ -148,6 +148,7 @@ Base URL `https://madeonsol.com/api/v1`. All addresses are lowercase `0x` (40 he
 | `client.kol_coordination(period=, min_kols=, limit=, min_mc_usd=, max_mc_usd=)` | `GET /api/v1/rhc/kol/coordination` | BASIC |
 | `client.kol_first_touches(limit=, since=, before=, min_eth=, token_age_max_min=, launchpad=, min_mc_usd=, max_mc_usd=)` | `GET /api/v1/rhc/kol/first-touches` | BASIC |
 | `client.kol_wallet(wallet)` | `GET /api/v1/rhc/kol/{wallet}` | BASIC |
+| `client.kol_scout_leaderboard(limit=, scout_tier=, sort=, min_first_touches=)` | `GET /api/v1/rhc/kol/scouts/leaderboard` | PRO+ |
 
 ### Trades & tokens
 
@@ -164,12 +165,19 @@ Base URL `https://madeonsol.com/api/v1`. All addresses are lowercase `0x` (40 he
 | `client.token_buyer_quality(address)` | `GET /api/v1/rhc/tokens/{address}/buyer-quality` | BASIC |
 | `client.tokens_batch_buyer_quality(addresses)` — max **20** | `POST /api/v1/rhc/tokens/batch/buyer-quality` | BASIC |
 | `client.token_bundle(address)` | `GET /api/v1/rhc/tokens/{address}/bundle` | BASIC |
+| `client.token_bundle_clusters(address, window=, min_wallets=, limit=, include_balances=)` | `GET /api/v1/rhc/tokens/{address}/bundles` | PRO+ |
+| `client.token_bundle_share(address, window=, min_wallets=)` | `GET /api/v1/rhc/tokens/{address}/bundle-share` | PRO+ |
+| `client.token_kol_trades(address, limit=, action=, kol=, since=, cursor=, include_balances=)` | `GET /api/v1/rhc/tokens/{address}/kol-trades` | BASIC (`include_balances` PRO+) |
 | `client.token_top_traders(address, limit=, offset=)` | `GET /api/v1/rhc/tokens/{address}/top-traders` | PRO+ |
+| `client.fifo_job(job_key)` | `GET /api/v1/rhc/fifo-jobs/{job_key}` | PRO+ |
 | `client.token_flow(address, window=)` | `GET /api/v1/rhc/tokens/{address}/flow` | PRO+ |
 | `client.token_peak_history(address, window=, curve=)` | `GET /api/v1/rhc/tokens/{address}/peak-history` | PRO+ |
 | `client.token_early_buyers(address, limit=)` — first 20 buyers ranked, with `position` / `still_holding`; legacy `realized_eth` means observed sell-minus-buy ETH flow, not verified FIFO profit even when closed | `GET /api/v1/rhc/tokens/{address}/early-buyers` | PRO+ |
 | `client.token_risk(address)` | `GET /api/v1/rhc/tokens/{address}/risk` | PRO+ |
 | `client.token_holders(address, limit=, offset=)` — exact holders + concentration from `Transfer` logs (check `verified`), plus `holder_growth` (`"1h"` / `"24h"` / `"7d"`: `entered`, `entered_still_holding`, `exited`, `net` ≈ Δ `holder_count`; pools/burns excluded, a window is `None` only when the chain had no ingested trades in it) | `GET /api/v1/rhc/tokens/{address}/holders` | PRO+ |
+| `client.token_locks(limit=, since=, before=, cursor=, token=, family=, kind=, subject=, status=, ...)` | `GET /api/v1/rhc/tokens/locks` | PRO+ |
+| `client.token_lock_summary(address, status=, family=, subject=, limit=)` | `GET /api/v1/rhc/tokens/{address}/locks` | PRO+ |
+| `client.token_unlocks(within=, token=, family=, kind=, min_usd=, min_pct_of_supply=, sort=, limit=)` | `GET /api/v1/rhc/tokens/unlocks` | PRO+ |
 
 ### Deployer hunter
 
@@ -184,12 +192,28 @@ Base URL `https://madeonsol.com/api/v1`. All addresses are lowercase `0x` (40 he
 | `client.deployer_hunter_trajectory(address)` | `GET /api/v1/rhc/deployer-hunter/{address}/trajectory` | BASIC |
 | `client.deployer_hunter_tokens(address, limit=, offset=, sort=)` | `GET /api/v1/rhc/deployer-hunter/{address}/tokens` | BASIC |
 | `client.deployer_hunter_history(address, limit=, offset=)` | `GET /api/v1/rhc/deployer-hunter/{address}/history` | PRO+ |
+| `client.deployer_activity(address, limit=, since=, types=, cursor=)` | `GET /api/v1/rhc/deployer-hunter/{address}/activity` | PRO+ |
 
 ### Alpha wallets
 
 | Method | Route | Tier |
 |---|---|---|
 | `client.alpha_wallets(classification=, identity=, min_memecoin_share=, sort=, limit=, offset=, ...)` | `GET /api/v1/rhc/alpha-wallets` | PRO+ |
+
+### Wallets
+
+| Method | Route | Tier |
+|---|---|---|
+| `client.wallet(address)` | `GET /api/v1/rhc/wallet/{address}` | PRO+ |
+| `client.wallet_pnl(address, scope=)` | `GET /api/v1/rhc/wallet/{address}/pnl` | PRO+ |
+| `client.wallet_positions(address)` | `GET /api/v1/rhc/wallet/{address}/positions` | PRO+ |
+| `client.wallet_trades(address, limit=, before=, since=, action=, token=)` | `GET /api/v1/rhc/wallet/{address}/trades` | PRO+ |
+| `client.wallet_tracker_list()` | `GET /api/v1/rhc/wallet-tracker/watchlist` | PRO+ |
+| `client.wallet_tracker_add(wallet_address, label=)` | `POST /api/v1/rhc/wallet-tracker/watchlist` | PRO+ |
+| `client.wallet_tracker_remove(address)` | `DELETE /api/v1/rhc/wallet-tracker/watchlist/{address}` | PRO+ |
+| `client.wallet_tracker_relabel(address, label)` | `PATCH /api/v1/rhc/wallet-tracker/watchlist/{address}` | PRO+ |
+| `client.wallet_tracker_trades(limit=, before=, wallet=, action=, token=)` | `GET /api/v1/rhc/wallet-tracker/trades` | PRO+ |
+| `client.wallet_tracker_summary(period=, wallet=)` | `GET /api/v1/rhc/wallet-tracker/summary` | PRO+ |
 
 ### Rule engines — push, not polling
 
