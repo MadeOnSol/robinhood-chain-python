@@ -11,7 +11,7 @@ All addresses are lowercase ``0x`` EVM strings. Amounts are ETH-denominated
 
 from __future__ import annotations
 
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Union
 
 try:  # TypedDict is in typing from 3.8, but Optional-key semantics are cleanest here
     from typing import TypedDict
@@ -241,7 +241,7 @@ class DexTrade(TypedDict, total=False):
     gas_price: Optional[float]
     tx_index: Optional[int]
     method_selector: Optional[str]
-    liquidity: Optional[float]
+    liquidity: Optional[Union[float, str]]  # raw uint128; exact decimal str with exact_integers=True
     launchpad: Optional[str]
     is_kol: bool
     kol_name: Optional[str]
@@ -255,6 +255,7 @@ class TradesResponse(TypedDict, total=False):
     has_more: bool
     next_before: Optional[str]  # opaque (block_time, id) cursor; None when has_more is False
     data_contract: DataContract  # server 2026-11 (rhc-trades.v1); absent on older servers
+    exact_integers: "ExactIntegersMarker"  # only with exact_integers=True
 
 
 # ── /rhc/lp-events ──
@@ -808,6 +809,14 @@ class TokenProjectMetadata(TypedDict, total=False):
     website_check: Dict[str, str]
 
 
+class ExactIntegersMarker(TypedDict):
+    """Present only with exact_integers=True (2026-12): fields served as exact decimal strings."""
+
+    applied: bool
+    fields: List[str]
+    unavailable: int  # values served as None because no exact source exists
+
+
 class TokenDetail(TypedDict, total=False):
     project: TokenProjectMetadata
     chain: str
@@ -834,7 +843,7 @@ class TokenDetail(TypedDict, total=False):
     peak_mc_usd: Optional[float]
     peak_mc_at: Optional[str]
     drawdown_from_peak_pct: Optional[int]
-    total_supply_raw: Optional[str]  # raw uint256 as a decimal string
+    total_supply_raw: Optional[Union[str, int, float]]  # raw uint256: JSON number by default, exact decimal str with exact_integers=True
     liquidity_usd: Optional[float]
     liquidity_basis: str  # "v4_virtual_ceiling" | "measured"
     liquidity_note: str
@@ -846,7 +855,8 @@ class TokenDetail(TypedDict, total=False):
     deployer: Optional[TokenDeployer]
     deployer_other_tokens: List[str]
     kol_activity: TokenKolActivity
-    pools: List[dict]
+    pools: List[dict]  # reserve0/reserve1/sqrt_price_x96: exact decimal str with exact_integers=True
+    exact_integers: ExactIntegersMarker  # only with exact_integers=True
     degraded_fields: List[str]  # blocks whose lookup failed — unknown, not empty
 
 
@@ -936,7 +946,7 @@ class BuyerQualityBreakdown(TypedDict, total=False):
     dump_cluster_count: int
     recycled_early_buyer_count: int
     avg_historical_win_rate: Optional[float]
-    bot_dominated: bool
+    bot_dominated: bool  # >50 % of the first 20 distinct buyers carry likely_bot; later wash/volume bots and fresh-wallet bots are not detected
     wallets_with_history: int  # buyers with ≥3 tokens of history
     qualified_win_rate_wallets: int  # buyers whose win rate fed the score
 
@@ -1084,8 +1094,12 @@ class RhcHolderWalletFlagsMeta(TypedDict, total=False):
 
 
 class RhcHolderConcentration(TypedDict, total=False):
-    """Concentration over circulating supply (pools and burns excluded).
+    """Concentration, nested under ``concentration`` (not top-level fields).
 
+    Every value is a ratio 0-1, including the fields named ``_pct``.
+    ``top1_share`` / ``top10_share`` / ``top50_share`` / ``hhi`` / ``deployer_pct``:
+    against circulating supply (pools and burns excluded). ``pool_held_pct`` /
+    ``burned_pct``: against all positive balances (pools and burns included).
     ``holder_count`` is ``None`` (never 0) without fold data: read ``holder_count_status``.
     """
 
@@ -2644,3 +2658,281 @@ class DataContract(TypedDict, total=False):
     method: Dict[str, Any]
     coverage: Dict[str, Any]
     evidence: Dict[str, str]
+
+
+# ── /rhc/tokens/{address}/risk ──
+
+
+class RhcTaxSide(TypedDict, total=False):
+    """One side of ``taxes`` (raw amounts are uint256 decimal strings; ``None`` tax = not measured, never 0)."""
+
+    status: str  # measured (reconciling simulation) | declared (on-chain getter, never proves the paid rate) | unknown | not_assessed
+    tax_bps: Optional[int]
+    basis: Optional[str]  # simulated | declared_onchain | None (no route ran)
+    declared: Optional[Dict[str, Any]]  # {"tax_bps", "contract", "helper", "block"}: the declared on-chain rate (Flap), else None
+    conflict: Optional[Dict[str, int]]  # {"simulated_tax_bps", "declared_tax_bps"} when they differ by more than 50 bps (side unknown)
+    amount_in_raw: Optional[str]  # sell: tokens sold; buy: tokens the pair sent out
+    amount_received_raw: Optional[str]  # sell: tokens the pair received; buy: buyer balance increase
+    estimated_weth_raw: Optional[str]  # native ETH (wei) from the same simulated swap: sell = received, buy = paid
+    # fee the route took outside the token's tax (today only a uniswap-v4 hook), bps; 0 = proven nothing taken,
+    # None = no such fee on this route (v2, v3, pons-v2, hookless v4) or not measured; LP fees are never route fees
+    route_fee_bps: Optional[int]
+    route_fee_source: Optional[Dict[str, str]]  # {"kind": "uniswap_v4_hook" | "launchpad_fee", "address": "0x…"}; None = no such fee on the route
+    reason: Optional[str]
+    # Optional "synthetic_fresh_wallet": this side is measured from a swap simulated by a fresh synthetic wallet;
+    # absent for declared (Flap), unknown and not_assessed sides. The outcome holds for the tested wallet, route,
+    # amount and block: a fresh test wallet cannot see owner-set per-wallet blocks, allow/deny lists,
+    # holding-time, launch-age or volume limits, or later rate changes.
+    wallet_scope: str
+
+
+class RhcTokenTaxes(TypedDict, total=False):
+    """Buy/sell tax measured on the token's own venue at one block (one real swap per side from a fresh
+    wallet on uniswap-v2 / v3 / v4 / pons-v2; measured only when balances and transfer logs fully agree). Present only when the server enables it (``RHC_TAX_SIM``). Holds for
+    that amount and block; not part of today's ``score`` (risk v2 scores it). Venues without a fixture-proven route: ``unknown``."""
+
+    status: str  # measured | declared | unknown | not_assessed
+    buy_tax_bps: Optional[int]
+    sell_tax_bps: Optional[int]  # 10000 = a sell delivers nothing to the pair
+    venue: Optional[str]
+    pool: Optional[str]
+    block: Optional[int]
+    method: str  # eth_simulateV1_router_swap | onchain_declaration
+    buy: RhcTaxSide
+    sell: RhcTaxSide
+    reason: Optional[str]
+
+
+class RhcRiskLiquidity(TypedDict, total=False):
+    primary_pool: Optional[str]
+    dex: Optional[str]
+    lp_custody: str  # scalar: burned | locked | at_risk | unknown (uniswap-v2 only)
+    lp_burned_pct: Optional[float]  # percent 0-100 of the v2 LP supply at burn addresses; None = not measured
+    custody_detail: Optional[Dict[str, Any]]  # lock-aware v2 custody, only when the server enables it
+    confirmed_removals: Dict[str, Any]  # confirmed LP removals (proven EOA owner, last 7 days), only when the server enables it
+    last_removed_at: Optional[str]
+
+
+class RhcRiskSellability(TypedDict, total=False):
+    sellable: str  # yes | no | unknown
+    reason: Optional[str]
+    # venue, pool, router, route, fee, amount_in, block, execution, amount_out, override_verified, reason and the
+    # optional wallet_scope "synthetic_fresh_wallet" (the sell ran from a fresh synthetic wallet). The outcome holds
+    # for the tested wallet, route, amount and block: a fresh test wallet cannot see owner-set per-wallet blocks,
+    # allow/deny lists, holding-time, launch-age or volume limits, or later rate changes.
+    simulation: Optional[Dict[str, Any]]
+
+
+class RhcRiskAssessment(TypedDict, total=False):
+    status: str  # complete | incomplete
+    unknown_inputs: List[str]
+    not_assessed: List[str]
+    explanations: Dict[str, str]
+
+
+class RhcTokenRiskResponse(TypedDict, total=False):
+    """``GET /rhc/tokens/{address}/risk`` (PRO+). Today ``score`` covers contract capabilities and
+    sellability only (holders, deployer, LP removals, bots, taxes and depth do not move it yet); risk
+    v2 makes it the full safety score (higher is better, colour, alerts) and keeps the contract-only
+    value as ``contract_score``. ``band``, ``top10_pct``, ``deployer_pct``, ``transfer_fee_bps`` and
+    ``bot_dominated`` are not present yet: use ``token_holders()`` (``concentration``) and
+    ``token_buyer_quality()`` (``quality.breakdown.bot_dominated``)."""
+
+    chain: str  # "robinhood"
+    token_address: str
+    checked_at: str
+    code_size: int
+    is_contract: bool
+    proxy: Dict[str, Any]  # kind, implementation, admin, upgradeable
+    owner: Dict[str, Any]  # model (none | renounced | eoa | contract), address
+    capabilities: Dict[str, Any]  # can_mint, can_pause, has_access_control, selectors_found
+    liquidity: RhcRiskLiquidity
+    sellability: RhcRiskSellability
+    flags: List[str]
+    score: Optional[int]  # 0-100, higher is better; today contract/sellability flags only (risk v2 widens it)
+    buy_tax_bps: Optional[int]  # present only with ``taxes``
+    sell_tax_bps: Optional[int]  # present only with ``taxes``
+    taxes: RhcTokenTaxes
+    assessment: RhcRiskAssessment
+    coverage: Dict[str, Any]
+
+
+# ── Wallet funding evidence (GET /rhc/wallet/{address}/funding) ─────────────
+
+
+class FundingTransaction(TypedDict, total=False):
+    tx: str
+    explorer_url: str
+
+
+class FundingTransfer(TypedDict, total=False):
+    """Aggregated transfers of one asset from a funder. Raw amounts are exact integer strings."""
+
+    asset: str  # "native" (ETH) or the ERC-20 contract
+    symbol: Optional[str]
+    decimals: Optional[int]
+    amount_raw: str  # exact integer in raw units (uint256-safe)
+    amount: Optional[str]  # exact decimal string when decimals are known
+    transfer_count: int
+    first_seen: str  # chain block time when resolved, else the collector's observation time
+    last_seen: str
+    transactions: List[FundingTransaction]
+
+
+class FundingFunderLabel(TypedDict, total=False):
+    label: str
+    category: str
+    verified: bool
+
+
+class FundingConnectedWallet(TypedDict, total=False):
+    address: str
+    explorer_url: str
+    tracked_as: List[str]  # KOL EVM wallet, elite/good deployer, ...
+    transfers: List[FundingTransfer]
+
+
+class SharedFunder(TypedDict, total=False):
+    funder: str
+    funder_explorer_url: str
+    funder_label: Optional[FundingFunderLabel]
+    service_funder: bool  # known exchange/service: common funding, not a connection signal
+    to_this_wallet: List[FundingTransfer]
+    connected_wallets: List[FundingConnectedWallet]
+
+
+class FundingPagination(TypedDict, total=False):
+    limit: int
+    offset: int
+    total: int
+    has_more: bool
+
+
+class FundingRelationships(TypedDict, total=False):
+    """Cross-wallet counts for a funding source. **ULTRA+ only**: removed below
+    ULTRA, so always treat it as optional. A failed read yields ``None`` counts
+    (``status`` ``unavailable`` / ``deployer_count_unavailable``), never 0."""
+
+    status: str  # ok | unavailable | deployer_count_unavailable
+    same_source_wallet_count: Optional[int]
+    same_source_deployer_count: Optional[int]
+    counts_capped: bool  # True = a count hit the server cap and is a floor
+    note: str
+
+
+class DirectFunding(TypedDict, total=False):
+    """Where THIS wallet was funded from. Additive; absent when the direct read
+    fails. ``observed`` False = nothing observed within coverage (not evidence
+    the wallet was never funded); ``None`` = the read was incomplete (unknown).
+    ``native_funding`` / ``token_funding`` / ``sources[]`` are funding facts
+    (PRO); each fact's ``relationships`` is ULTRA+ only."""
+
+    observed: Optional[bool]
+    coverage: str  # e.g. forward_only
+    coverage_explanation: str
+    observation_started_at: Optional[str]
+    note: str
+    asset_scope: Any
+    native_funding: Optional[Dict[str, Any]]
+    token_funding: Optional[Dict[str, Any]]
+    sources: List[Dict[str, Any]]
+    source_count: int
+    source_count_capped: bool  # True = the count is a floor, never a total
+    sources_limit: int
+    sources_truncated: bool
+    read_status: str  # ok | capped | incomplete
+    freshness: Dict[str, Any]
+
+
+class WalletFundingCoverage(TypedDict, total=False):
+    """What the funding collector can see for THIS address."""
+
+    state: str  # tracked | not_tracked | internal_transfers_not_visible
+    currently_tracked: bool
+    ever_tracked: bool
+    address_kind: Optional[str]  # eoa | eoa_7702 | contract | unknown
+    limitations: List[str]
+
+
+class WalletFundingResponse(TypedDict, total=False):
+    """``GET /rhc/wallet/{address}/funding`` (PRO+). Evidence of a funding
+    connection, not proof of common ownership. ``status == "ok"`` with an empty
+    ``shared_funders`` means none OBSERVED within coverage."""
+
+    chain: str
+    chain_id: str  # CAIP-2, e.g. eip155:4663
+    native_asset: str
+    address: str
+    status: str  # ok | partial_coverage | not_tracked | collection_disabled | collection_stale | not_started
+    summary: str
+    shared_funders: List[SharedFunder]
+    pagination: FundingPagination
+    coverage: Dict[str, Any]
+    disclaimer: str
+    direct_funding: DirectFunding
+    wallet_coverage: WalletFundingCoverage
+
+
+# ── Token intelligence (GET /rhc/tokens/{address}/intelligence) ─────────────
+
+#: Module ids a terminal can request (no default set).
+TOKEN_INTELLIGENCE_MODULES = (
+    "snapshot", "risk", "buyer_quality", "holders", "holder_count", "flow", "kol", "locks", "top_traders",
+)
+#: Per-module outcomes; a module without a real answer carries no ``data``.
+TOKEN_INTELLIGENCE_STATUSES = ("ready", "partial_history", "unverified", "unavailable", "timeout")
+
+
+class TokenIntelligenceProvenance(TypedDict, total=False):
+    source: str
+    chain: str
+    upstream_status: Optional[int]
+    cache: str  # hit | miss | none
+
+
+class TokenIntelligenceCoverage(TypedDict, total=False):
+    kind: str  # point_in_time | trade_derived
+    historical_completeness: Optional[Dict[str, Any]]  # {threshold, observed, threshold_met}
+
+
+class TokenIntelligenceStale(TypedDict, total=False):
+    """Present only when the fresh read missed its deadline and the module answers
+    its LAST real measurement (``status`` unverified, reason stale_measurement)."""
+
+    served_from: str  # last_measurement | persisted_measurement
+    measured_at: str
+    measured_at_basis: str  # source_as_of | received_at
+    age_seconds: int
+    source: str
+    refreshing: bool
+    refresh_reason: str  # module_timeout | request_deadline
+    previous_status: Optional[str]
+    previous_reason: Optional[str]
+
+
+class TokenIntelligenceModule(TypedDict, total=False):
+    status: str  # ready | partial_history | unverified | unavailable | timeout
+    reason: Optional[str]  # tier_required, not_found, module_timeout, stale_measurement, ...
+    as_of: Optional[str]  # the source's own timestamp, never the request time
+    provenance: TokenIntelligenceProvenance
+    coverage: TokenIntelligenceCoverage
+    limitations: List[str]
+    data: Dict[str, Any]  # the source endpoint's body; absent when unavailable / timed out
+    stale: TokenIntelligenceStale
+
+
+class TokenIntelligenceResponse(TypedDict, total=False):
+    """``GET /rhc/tokens/{address}/intelligence`` (PRO+). Only the requested
+    modules are present in ``modules``; there is no global readiness claim."""
+
+    contract_version: int  # 1
+    chain: str  # robinhood-chain
+    chain_id: int  # 4663
+    address: str  # lowercased 0x
+    address_format: str  # evm_hex
+    native_asset: str  # ETH
+    requested: List[str]
+    generated_at: str  # response assembly time, not an observation time
+    budget: Dict[str, Any]  # cost_used, cost_limit, max_modules, source_reads, module_timeout_ms, request_deadline_ms, concurrency
+    summary: Dict[str, int]  # modules per status
+    modules: Dict[str, TokenIntelligenceModule]
