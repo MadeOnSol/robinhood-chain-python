@@ -1839,10 +1839,24 @@ class CopyTradeSubscription(TypedDict, total=False):
     operational_state: str
     source_admission: str  # "kol_only" | "any_wallet" (2026-10-04; absent = unknown/legacy)
     monitoring_reasons: List[str]  # present only with "monitoring_unavailable"
+    # Added 2026-12-06 (absent on older servers): live delivery of this rule's
+    # signals over the last 7 days. None = summary unavailable (unknown, not 0).
+    delivery_7d: Optional["CopyTradeDelivery7d"]
+
+
+class CopyTradeDelivery7d(TypedDict):
+    window_days: int
+    signals: int  # created in the window
+    delivered: int  # written to a live socket or accepted by the webhook
+    not_delivered_ws_not_connected: int  # no WebSocket connection was open
+    not_delivered_ws_not_subscribed: int  # connected, no matching subscription
+    not_delivered_other: int
+    last_signal_at: Optional[str]
+    last_delivered_at: Optional[str]
 
 
 class CopyTradeRuleWarning(TypedDict):
-    code: str  # "untracked_source_wallets" | "source_wallet_tracking_unavailable"
+    code: str  # "untracked_source_wallets" | "source_wallet_tracking_unavailable" | "signals_not_delivered_ws_not_connected" | "signals_not_delivered_ws_not_subscribed"
     message: str
 
 
