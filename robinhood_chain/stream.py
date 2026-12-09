@@ -85,6 +85,11 @@ from urllib.parse import quote
 #                                 developer token TRANSFERS are never on this
 #                                 channel; filters types, addresses, deployers,
 #                                 action; ring replay only                     (ULTRA+)
+#   position:warnings           - warnings for the tokens you hold, both chains:
+#                                 filters addresses (RHC) and/or mints (Solana)
+#                                 REQUIRED, one union capped 25/100/250;
+#                                 position:warning (bundle_exit | kol_sell |
+#                                 unlock_available) + position:status          (PRO+)
 CHANNELS = (
     "rhc:kol_trades",
     "rhc:dex_trades",
@@ -103,6 +108,7 @@ CHANNELS = (
     "rhc:dev_activity",
     "rhc:token_bundles",
     "rhc:token_holders",
+    "position:warnings",
 )
 
 # Deprecated spellings the server still accepts (acked under the canonical
@@ -136,6 +142,8 @@ EVENT_NAMES = (
     "rhc:dev_activity",           # on rhc:dev_activity — dev_buy / dev_sell only (no transfers)
     "rhc:token_bundle_cluster",   # on rhc:token_bundles — one new coordinated buy cluster
     "rhc:token_bundle_exit",      # on rhc:token_bundles — that cluster sold 25/50/90/100 % of its cluster buy
+    "position:warning",           # on position:warnings (types.PositionWarningEvent); liquidity_removed / dev_sell typed, NOT YET EMITTED
+    "position:status",            # on position:warnings (types.PositionStatusEvent): per-source delivery status after subscribe
 )
 
 # ── Shared stream core ─────────────────────────────────────────────────────

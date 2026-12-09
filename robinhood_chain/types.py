@@ -160,11 +160,22 @@ class HotToken(TypedDict, total=False):
     last_trade_at: str
 
 
+class HotTokensScan(TypedDict, total=False):
+    complete: bool
+    truncated: bool
+    rows_scanned: int
+    row_cap: int
+    oldest_scanned_at: Optional[str]
+    window_start: str
+    limitation: Optional[str]
+
+
 class HotTokensResponse(TypedDict, total=False):
     chain: str
     window: str
     tokens: List[HotToken]
     count: int
+    scan: HotTokensScan
 
 
 # ── /rhc/kol/{wallet} ──
@@ -2950,3 +2961,55 @@ class TokenIntelligenceResponse(TypedDict, total=False):
     budget: Dict[str, Any]  # cost_used, cost_limit, max_modules, source_reads, module_timeout_ms, request_deadline_ms, concurrency
     summary: Dict[str, int]  # modules per status
     modules: Dict[str, TokenIntelligenceModule]
+
+# ── Position watch: WS position:warnings (PRO+, both chains, live since 2026-12-09) ──
+# Subscribe with filters {"mints": [...]} (Solana) and/or {"addresses": [...]}
+# (Robinhood Chain); one union per connection, PRO 25 / ULTRA 100 / BUSINESS 250.
+# Warning ``type`` values emitted today: "bundle_exit", "kol_sell",
+# "unlock_available". NOT YET EMITTED (built, server flags off, ULTRA+ when
+# activated): "liquidity_removed", "dev_sell". Treat an unknown type gracefully.
+POSITION_WARNING_TYPES = (
+    "bundle_exit",
+    "kol_sell",
+    "unlock_available",
+    "liquidity_removed",  # NOT YET EMITTED (server flag off)
+    "dev_sell",           # NOT YET EMITTED (server flag off)
+)
+
+
+class PositionWarningEvent(TypedDict, total=False):
+    """``position:warning`` frame data (channel ``position:warnings``).
+
+    ``detail`` per type: bundle_exit {cluster_id, threshold_pct, sold_fraction
+    (0..1), wallet_count}; kol_sell Solana {wallet, kol_name, sol_amount,
+    tx_signature} / RHC {wallet, eth_amount, tx_hash, log_index};
+    unlock_available Solana {lock_account, program, unlock_at, amount_raw,
+    locked_amount_raw, decimals} / RHC {lock_id, family, unlock_at, amount_raw,
+    subject}. NOT YET EMITTED: liquidity_removed {dex, pool, provider,
+    share_removed (0..1), share_basis "reserves" | "active_liquidity", plus
+    chain-specific tx fields}; dev_sell {deployer_wallet, signature, slot,
+    token_amount_raw, token_decimals, token_amount, quote_amount, quote_mint,
+    venue, supply_pct (percent units, None = unknown)}.
+    """
+    id: str              # stable pw1:<source event type>:<source frame id>; dedupe on it
+    type: str            # one of POSITION_WARNING_TYPES
+    chain: str           # "solana" | "robinhood"
+    token: str           # Solana mint or lowercased RHC address
+    severity: str        # "high" | "medium" | "low"
+    observed_at: Optional[str]
+    source: Dict[str, Any]  # {channel, event, id}
+    detail: Dict[str, Any]
+
+
+class PositionStatusEvent(TypedDict, total=False):
+    """``position:status`` frame data, sent after each subscribe on ``position:warnings``.
+
+    ``sources`` rows: {event, type, chain, source_channel, delivered (False =
+    your tier does not receive this source), last_source_event_at, replay
+    ("not_in_v1" today), durable_history}.
+    """
+    version: int
+    watching: Dict[str, int]  # {mints, addresses}
+    cap_per_connection: int
+    sources: List[Dict[str, Any]]
+    gap_note: str
