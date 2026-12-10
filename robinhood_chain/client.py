@@ -44,7 +44,7 @@ BASE_URL = "https://madeonsol.com/api/v1"
 CHAIN_ID = 4663
 
 # ── Keyless x402 rail (USDG on Robinhood Chain) — since 0.7.0 ───────────────
-# The 13 endpoints callable without an API key. Kept in sync with the server's
+# The endpoints this client calls without an API key. Kept in sync with the server's
 # X402_PRICES; GET https://madeonsol.com/api/x402/rhc is the source of truth.
 X402_BASE_URL = "https://madeonsol.com/api/x402"
 KEYLESS_ENDPOINTS = (
@@ -61,8 +61,47 @@ KEYLESS_ENDPOINTS = (
     "/rhc/tokens/{address}/holders",
     "/rhc/wallet/{address}/pnl",
     "/rhc/deployer-hunter/alerts",
+    # 0.28.0: market reads keyless since 2026-12-10.
+    "/rhc/tokens/{address}/trades",
+    "/rhc/tokens/{address}/sell-quote",
+    "/rhc/wallet/{address}/positions",
+    "/rhc/token/batch",
 )
 _KEYLESS_SET = frozenset(KEYLESS_ENDPOINTS)
+BATCH_MAX = 50
+_UINT256_MAX = 2**256 - 1
+_EVM_ADDRESS_RE = re.compile(r"^0x[0-9a-fA-F]{40}$")
+
+
+def payment_charged(headers: Any) -> Optional[bool]:
+    """Read ``X-Payment-Charged``: ``False`` on a free x402 answer (verified, never
+    settled), ``True`` when the header says so or a PAYMENT-RESPONSE settlement came
+    back, else ``None``."""
+    value = (headers.get("x-payment-charged") or "").strip().lower()
+    if value == "false":
+        return False
+    if value == "true":
+        return True
+    return True if headers.get("payment-response") else None
+
+
+def _check_raw_amount(amount: Any) -> str:
+    """Pre-payment check: one positive integer (str or int), at most uint256."""
+    a = str(amount) if isinstance(amount, int) and not isinstance(amount, bool) else amount
+    if not isinstance(a, str) or not re.fullmatch(r"[1-9][0-9]{0,77}", a) or int(a) > _UINT256_MAX:
+        raise ValueError(
+            "amount must be a positive integer in raw token units "
+            "(no decimals, sign or exponent; at most uint256)"
+        )
+    return a
+
+
+def _check_batch_addresses(addresses: Any) -> list:
+    """Pre-payment check: 1-50 EVM token addresses."""
+    items = [] if isinstance(addresses, (str, bytes)) or not isinstance(addresses, Sequence) else [str(a).strip() for a in addresses if str(a).strip()]
+    if not 1 <= len(items) <= BATCH_MAX or not all(_EVM_ADDRESS_RE.match(a) for a in items):
+        raise ValueError(f"addresses must be 1-{BATCH_MAX} Robinhood Chain token addresses (0x + 40 hex)")
+    return items
 _RHC_NETWORK = "eip155:4663"
 _USDG_DOMAIN = {
     "name": "Global Dollar",
@@ -142,7 +181,7 @@ class RobinhoodClient:
             are bundled into every tier. Key mode: all methods.
         private_key: Keyless x402 mode (since 0.7.0) — hex private key
             (``0x...``) of an EVM wallet holding USDG on Robinhood Chain. Pays
-            per call in USDG on the 13 keyless endpoints (``KEYLESS_ENDPOINTS``);
+            per call in USDG on the keyless endpoints in ``KEYLESS_ENDPOINTS``;
             every other method raises ``KeylessNotAvailableError``. Needs the
             optional extra ``robinhood-chain[x402]`` (eth-account). Ignored when
             ``api_key`` is also given. Read it from the environment — never
@@ -182,6 +221,12 @@ class RobinhoodClient:
         self._private_key: Optional[str] = None
         #: Decoded PAYMENT-RESPONSE of the last paid call (keyless mode).
         self.last_payment: Optional[Dict[str, Any]] = None
+        #: Whether the last paid call was charged, from the ``X-Payment-Charged``
+        #: header (server 2026-12-10). ``False`` = a free answer: the payment was
+        #: verified but never settled (a wallet with no RHC history answers 404 and
+        #: the call raises; a sell quote no venue can serve answers 200). ``True`` =
+        #: charged. ``None`` = key mode or no signal. Set before a non-2xx raises.
+        self.last_charged: Optional[bool] = None
         #: PAY-05 provenance of the last paid answer (payment_id, origin
         #: original|deferred, source live|stored, paid_at, generated_at, sha256,
         #: attempts). A ``deferred`` answer was produced AFTER the payment.
@@ -354,6 +399,7 @@ class RobinhoodClient:
         return base64.b64encode(json.dumps(payload).encode()).decode()
 
     def _capture_payment(self, resp: httpx.Response) -> None:
+        self.last_charged = payment_charged(resp.headers)
         raw = resp.headers.get("payment-response")
         if not raw:
             return
@@ -467,6 +513,7 @@ class RobinhoodClient:
         """One challenge and at most one signed submission, within an explicit budget."""
         if _keyless_template(path) not in _KEYLESS_SET:
             raise KeylessNotAvailableError(path)
+        self.last_charged = None
         url = f"{self.x402_base_url}{path}"
         clean = self._clean(params)
         request_url = str(httpx.Request("GET", url, params=clean).url)
@@ -507,6 +554,7 @@ class RobinhoodClient:
     async def _aget_x402(self, path: str, params: Optional[Dict[str, Any]] = None) -> Any:
         if _keyless_template(path) not in _KEYLESS_SET:
             raise KeylessNotAvailableError(path)
+        self.last_charged = None
         url = f"{self.x402_base_url}{path}"
         clean = self._clean(params)
         request_url = str(httpx.Request("GET", url, params=clean).url)
@@ -1014,6 +1062,48 @@ class RobinhoodClient:
             },
         )
 
+    def token_trades(
+        self,
+        address: str,
+        *,
+        limit: Optional[int] = None,
+        dex: Optional[str] = None,
+        action: Optional[str] = None,
+        min_eth: Optional[float] = None,
+        before: Optional[str] = None,
+        exact_integers: Optional[bool] = None,
+    ) -> t.TradesResponse:
+        """One token's DEX trade tape, newest first: the same rows as
+        ``trades(token=address)``, paged with ``next_before`` (PRO+ in key mode).
+
+        Keyless x402 since 0.28.0 at the $0.04 USDG floor. ``exact_integers`` is
+        key mode only (the keyless route does not declare it), so it raises
+        ``ValueError`` in keyless mode before any request or payment.
+
+        Args:
+            address: Token address (``0x`` + 40 hex).
+            limit: 1-200 (default 50).
+            dex: ``'uniswap-v2'`` | ``'uniswap-v3'`` | ``'uniswap-v4'``.
+            action: ``'buy'`` or ``'sell'``.
+            min_eth: Minimum trade size in ETH.
+            before: ``next_before`` from the previous page, unchanged.
+
+        Route: ``GET /api/v1/rhc/tokens/{address}/trades``.
+        """
+        if self.auth_mode == "x402" and exact_integers is not None:
+            raise ValueError("exact_integers is not available on the keyless route; use an api_key client")
+        return self._get(
+            f"/rhc/tokens/{address}/trades",
+            {
+                "limit": limit,
+                "dex": dex,
+                "action": action,
+                "min_eth": min_eth,
+                "before": before,
+                "exact_integers": exact_integers,
+            },
+        )
+
     def lp_events(
         self,
         *,
@@ -1425,7 +1515,9 @@ class RobinhoodClient:
 
     def token_sell_quote(self, address: str, amount: "str | int") -> dict:
         """Live since 2026-12-09. Exact Robinhood Chain sell quote
-        per venue (contract ``sell-quote.v1``, PRO+, key mode only).
+        per venue (contract ``sell-quote.v1``, PRO+ in key mode; keyless x402 since 0.28.0
+        at the $0.04 USDG floor, free with ``last_charged`` False when no venue can quote).
+        The amount is checked before any request or payment.
 
         What a seller of ``amount`` RAW token units would receive on each known
         venue (up to 5), measured by simulating the venue's own sell call on our
@@ -1444,7 +1536,7 @@ class RobinhoodClient:
 
         Route: ``GET /api/v1/rhc/tokens/{address}/sell-quote``.
         """
-        return self._get(f"/rhc/tokens/{address}/sell-quote", params={"amount": str(amount)})
+        return self._get(f"/rhc/tokens/{address}/sell-quote", params={"amount": _check_raw_amount(amount)})
 
     def token_bundle_clusters(
         self, address: str, *, window: str = "24h", min_wallets: int | None = None,
@@ -1816,10 +1908,14 @@ class RobinhoodClient:
             addresses: 1–50 token addresses (``0x`` + 40 hex). Duplicates are
                 de-duplicated server-side.
 
-        Route: ``POST /api/v1/rhc/token/batch``. Tier: BASIC. 400 if the list is
-        empty, over 50, or contains a non-EVM address.
+        Route: ``POST /api/v1/rhc/token/batch``. Tier: BASIC. Keyless x402 (0.28.0):
+        ``GET /api/x402/rhc/token/batch?addresses=a,b,c`` at the $0.04 USDG floor. The
+        list (1-50 0x addresses) is checked before any request or payment.
         """
-        return self._post("/rhc/token/batch", {"addresses": list(addresses)})
+        items = _check_batch_addresses(addresses)
+        if self.auth_mode == "x402":
+            return self._get("/rhc/token/batch", {"addresses": ",".join(items)})
+        return self._post("/rhc/token/batch", {"addresses": items})
 
     def tokens_batch_buyer_quality(
         self, addresses: Sequence[str]
@@ -3263,6 +3359,9 @@ class AsyncRobinhoodClient:
 # The GET endpoint methods (each ends in a single ``self._get``).
 _GET_ENDPOINTS = frozenset(
     {
+        "token_trades",
+        "token_sell_quote",
+        "wallet_positions",
         "kol_feed",
         "kol_leaderboard",
         "kol_hot_tokens",
