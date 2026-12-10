@@ -1423,6 +1423,29 @@ class RobinhoodClient:
         """
         return self._get(f"/rhc/tokens/{address}/bundle-share", params={"window": window, "min_wallets": min_wallets})
 
+    def token_sell_quote(self, address: str, amount: "str | int") -> dict:
+        """Live since 2026-12-09. Exact Robinhood Chain sell quote
+        per venue (contract ``sell-quote.v1``, PRO+, key mode only).
+
+        What a seller of ``amount`` RAW token units would receive on each known
+        venue (up to 5), measured by simulating the venue's own sell call on our
+        node on one pinned block. Per venue ``amount_out_raw`` is an exact integer
+        string in the quote token's raw units, with ``quote_address`` (zero address
+        = native ETH) and ``quote_decimals``. ``amount_out_eth_estimate`` /
+        ``amount_out_usd_estimate`` are estimates from a price and never change
+        ``amount_out_raw``. Snapshot fields: ``as_of_block``, ``head_block``,
+        ``blocks_behind_head``, ``age_ms``; ``price_semantics:
+        "snapshot_not_guaranteed"``. A refused venue carries one closed ``reason``
+        and every amount None. Shape: :class:`robinhood_chain.types.RhcSellQuoteResponse`.
+
+        Args:
+            address: Token address (``0x`` + 40 hex).
+            amount: Raw token amount, positive integer (at most uint256), no decimals.
+
+        Route: ``GET /api/v1/rhc/tokens/{address}/sell-quote``.
+        """
+        return self._get(f"/rhc/tokens/{address}/sell-quote", params={"amount": str(amount)})
+
     def token_bundle_clusters(
         self, address: str, *, window: str = "24h", min_wallets: int | None = None,
         limit: int | None = None, include_balances: bool | None = None,

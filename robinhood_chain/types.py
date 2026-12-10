@@ -3013,3 +3013,44 @@ class PositionStatusEvent(TypedDict, total=False):
     cap_per_connection: int
     sources: List[Dict[str, Any]]
     gap_note: str
+
+
+# ── Sell quote (contract sell-quote.v1, live since 2026-12-09) ──
+
+class RhcSellQuoteVenue(TypedDict, total=False):
+    """One venue's exact answer or closed refusal. Every amount is None when refused (never 0 for unknown)."""
+    venue_model: str
+    pool: str
+    status: str                      # "ok" | "refused"
+    reason: Optional[str]            # None when ok; one closed reason when refused
+    reason_detail: Optional[str]
+    retryable: bool
+    quote_address: Optional[str]     # token received; 0x0000000000000000000000000000000000000000 = native ETH
+    quote_decimals: Optional[int]
+    amount_out_raw: Optional[str]    # amount received, exact integer string, raw quote units
+    gross_out_raw: Optional[str]
+    fees: Optional[Dict[str, str]]
+    amount_out_eth_estimate: Optional[float]  # ESTIMATE (native ETH and WETH only today)
+    amount_out_usd_estimate: Optional[float]
+    estimate_status: Optional[str]   # "ok" | "native_price_unavailable" | "usd_price_unavailable" | "not_applicable"
+    as_of_block: Optional[int]
+    head_block: Optional[int]
+    blocks_behind_head: Optional[int]
+    age_ms: Optional[int]
+    price_semantics: str             # "snapshot_not_guaranteed"
+
+
+class RhcSellQuoteResponse(TypedDict, total=False):
+    """``GET /api/v1/rhc/tokens/{address}/sell-quote`` response (contract ``sell-quote.v1``)."""
+    contract: str                    # "sell-quote.v1"
+    chain: str                       # "robinhood"
+    address: str
+    status: str
+    reason: Optional[str]
+    reason_detail: Optional[str]
+    retryable: bool
+    amount_in_raw: str
+    token_decimals: Optional[int]
+    price_semantics: str
+    best_pool_by_quote: Dict[str, str]
+    quotes: List[RhcSellQuoteVenue]
